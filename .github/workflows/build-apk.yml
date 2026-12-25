@@ -35,11 +35,11 @@ jobs:
           PROJ_DIR=$(dirname "$(find workdir -name "settings.gradle.kts" | head -n 1)")
           python3 -c "import PIL" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
           python3 - "$PROJ_DIR" << 'EOF'
-          import os, glob, re, sys
+          import os, glob, re, sys, textwrap
           from PIL import Image
 
           proj = sys.argv[1]
-          run_num = os.environ.get("GITHUB_RUN_NUMBER", "4")
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "14")
 
           # 1. Pasang ikon aplikasi dari gambar di root repo
           icons = sorted(
@@ -83,212 +83,210 @@ jobs:
           sess_files = [f for f in kt_files if f.endswith("JukenReadOnlySession.kt")]
           ui_files = [f for f in kt_files if f.endswith("AracerDashboardScreen.kt")]
 
-          new_session_kt = r'''package com.jukensmart.studio.comm
+          new_session_kt = textwrap.dedent(r'''
+              package com.jukensmart.studio.comm
 
-          import android.content.Context
-          import kotlinx.coroutines.CoroutineScope
-          import kotlinx.coroutines.Job
-          import kotlinx.coroutines.delay
-          import kotlinx.coroutines.flow.MutableStateFlow
-          import kotlinx.coroutines.flow.StateFlow
-          import kotlinx.coroutines.flow.asStateFlow
-          import kotlinx.coroutines.isActive
-          import kotlinx.coroutines.launch
+              import android.content.Context
+              import kotlinx.coroutines.CoroutineScope
+              import kotlinx.coroutines.Job
+              import kotlinx.coroutines.delay
+              import kotlinx.coroutines.flow.MutableStateFlow
+              import kotlinx.coroutines.flow.StateFlow
+              import kotlinx.coroutines.flow.asStateFlow
+              import kotlinx.coroutines.isActive
+              import kotlinx.coroutines.launch
 
-          class JukenReadOnlySession(
-              private val scope: CoroutineScope,
-              private val onSample: (EcuTelemetry) -> Unit
-          ) {
-              private val _status = MutableStateFlow("DISCONNECTED (READ-ONLY SAFE)")
-              val status: StateFlow<String> = _status.asStateFlow()
+              class JukenReadOnlySession(
+                  private val scope: CoroutineScope,
+                  private val onSample: (EcuTelemetry) -> Unit
+              ) {
+                  private val _status = MutableStateFlow("DISCONNECTED (READ-ONLY SAFE)")
+                  val status: StateFlow<String> = _status.asStateFlow()
 
-              private val _telemetry = MutableStateFlow(EcuTelemetry())
-              val telemetry: StateFlow<EcuTelemetry> = _telemetry.asStateFlow()
+                  private val _telemetry = MutableStateFlow(EcuTelemetry())
+                  val telemetry: StateFlow<EcuTelemetry> = _telemetry.asStateFlow()
 
-              private var transport: EcuTransport? = null
-              private var pollJob: Job? = null
-              private val rxBuffer = StringBuilder()
+                  private var transport: EcuTransport? = null
+                  private var pollJob: Job? = null
 
-              fun setStatusMessage(message: String) {
-                  _status.value = message
-              }
-
-              fun connectBluetooth(macAddress: String, context: Context) {
-                  disconnect()
-                  val targetMac = macAddress.trim().uppercase().ifEmpty { DEFAULT_MAC }
-                  pollJob = scope.launch {
-                      _status.value = "CONNECTING BT SPP..."
-                      val bt = BluetoothSppTransport(context)
-                      val res = bt.connect(targetMac)
-                      if (res.isFailure) {
-                          _status.value = "BT FAILED: ${res.exceptionOrNull()?.message}"
-                          return@launch
-                      }
-                      transport = bt
-                      _status.value = "CONNECTED BT SPP (JUKEN 1609 LIVE)"
-                      pollLoop()
+                  fun setStatusMessage(msg: String) {
+                      _status.value = msg
                   }
-              }
 
-              fun connectUsb(context: Context, baudRate: Int = 115200) {
-                  disconnect()
-                  pollJob = scope.launch {
-                      _status.value = "CONNECTING USB OTG..."
-                      val usb = UsbOtgTransport(context, baudRate)
-                      val res = usb.connect("USB")
-                      if (res.isFailure) {
-                          _status.value = "USB STATUS: ${res.exceptionOrNull()?.message}"
-                          return@launch
-                      }
-                      transport = usb
-                      _status.value = "CONNECTED USB OTG (JUKEN 1609 LIVE)"
-                      pollLoop()
-                  }
-              }
-
-              fun disconnect() {
-                  pollJob?.cancel()
-                  pollJob = null
-                  val t = transport
-                  transport = null
-                  rxBuffer.clear()
-                  if (t != null) {
-                      scope.launch {
-                          runCatching { t.sendReadOnlyFrame(CMD_STOP_160B) }
-                          runCatching { t.disconnect() }
+                  fun connectBluetooth(macAddress: String, context: Context) {
+                      disconnect()
+                      val targetMac = macAddress.trim().uppercase().ifEmpty { DEFAULT_MAC }
+                      pollJob = scope.launch {
+                          _status.value = "CONNECTING BT SPP..."
+                          val bt = BluetoothSppTransport(context)
+                          val res = bt.connect(targetMac)
+                          if (res.isFailure) {
+                              _status.value = "BT FAILED: ${res.exceptionOrNull()?.message}"
+                              return@launch
+                          }
+                          transport = bt
+                          _status.value = "CONNECTED BT SPP (JUKEN 1609 LIVE)"
+                          pollLoop()
                       }
                   }
-                  _status.value = "DISCONNECTED (READ-ONLY SAFE)"
-              }
 
-              private suspend fun pollLoop() {
-                  rxBuffer.clear()
-                  var lastValidMs = 0L
-                  var lastKickMs = 0L
-                  var kickStage = 0
-
-                  while (scope.isActive) {
-                      val t = transport ?: break
-                      if (!t.isConnected()) break
-
-                      val now = System.currentTimeMillis()
-                      val frameToSend = when {
-                          lastKickMs == 0L -> {
-                              lastKickMs = now
-                              kickStage = 1
-                              CMD_LIVE_1609
+                  fun connectUsb(context: Context, baudRate: Int = 115200) {
+                      disconnect()
+                      pollJob = scope.launch {
+                          _status.value = "CONNECTING USB OTG..."
+                          val usb = UsbOtgTransport(context, baudRate)
+                          val res = usb.connect("USB")
+                          if (res.isFailure) {
+                              _status.value = "USB STATUS: ${res.exceptionOrNull()?.message}"
+                              return@launch
                           }
-                          lastValidMs == 0L && (now - lastKickMs) >= 1200L -> {
-                              lastKickMs = now
-                              kickStage++
-                              if (kickStage % 2 == 0) CMD_LIVE_160A else CMD_LIVE_1609
-                          }
-                          lastValidMs > 0L && (now - lastValidMs) >= 2000L && (now - lastKickMs) >= 1500L -> {
-                              lastKickMs = now
-                              CMD_LIVE_1609
-                          }
-                          else -> EMPTY_TX
+                          transport = usb
+                          _status.value = "CONNECTED USB OTG (JUKEN 1609 LIVE)"
+                          pollLoop()
                       }
+                  }
 
-                      val rx = runCatching { t.sendReadOnlyFrame(frameToSend) }.getOrNull() ?: ByteArray(0)
-                      if (rx.isNotEmpty()) {
-                          val parsed = parseIncoming(rx)
-                          if (parsed != null) {
-                              lastValidMs = System.currentTimeMillis()
-                              _telemetry.value = parsed
-                              onSample(parsed)
-                          } else {
-                              val preview = String(rx, Charsets.US_ASCII)
-                                  .replace("\r", " ")
-                                  .replace("\n", " ")
-                                  .trim()
-                                  .take(70)
-                              if (preview.isNotEmpty()) {
-                                  _telemetry.value = _telemetry.value.copy(rawHex = preview)
+                  fun disconnect() {
+                      pollJob?.cancel()
+                      pollJob = null
+                      val t = transport
+                      transport = null
+                      if (t != null) {
+                          scope.launch {
+                              runCatching { t.sendReadOnlyFrame(CMD_STOP_160B) }
+                              runCatching { t.disconnect() }
+                          }
+                      }
+                      _status.value = "DISCONNECTED (READ-ONLY SAFE)"
+                  }
+
+                  private suspend fun pollLoop() {
+                      val rxBuffer = StringBuilder()
+                      var lastValidMs = 0L
+                      var lastKickMs = 0L
+                      var kickStage = 0
+
+                      while (scope.isActive) {
+                          val t = transport ?: break
+                          if (!t.isConnected) break
+
+                          val now = System.currentTimeMillis()
+                          val frameToSend = when {
+                              lastKickMs == 0L -> {
+                                  lastKickMs = now
+                                  kickStage = 1
+                                  CMD_LIVE_1609
+                              }
+                              lastValidMs == 0L && (now - lastKickMs) >= 1200L -> {
+                                  lastKickMs = now
+                                  kickStage++
+                                  if (kickStage % 2 == 0) CMD_LIVE_160A else CMD_LIVE_1609
+                              }
+                              lastValidMs > 0L && (now - lastValidMs) >= 2000L && (now - lastKickMs) >= 1500L -> {
+                                  lastKickMs = now
+                                  CMD_LIVE_1609
+                              }
+                              else -> EMPTY_TX
+                          }
+
+                          val rx = runCatching { t.sendReadOnlyFrame(frameToSend) }.getOrNull() ?: ByteArray(0)
+                          if (rx.isNotEmpty()) {
+                              val parsed = parseIncoming(rx, rxBuffer)
+                              if (parsed != null) {
+                                  lastValidMs = System.currentTimeMillis()
+                                  _telemetry.value = parsed
+                                  onSample(parsed)
+                              } else {
+                                  val preview = String(rx, Charsets.US_ASCII)
+                                      .replace("\r", " ")
+                                      .replace("\n", " ")
+                                      .trim()
+                                      .take(70)
+                                  if (preview.isNotEmpty()) {
+                                      _telemetry.value = _telemetry.value.copy(rawHex = preview)
+                                  }
                               }
                           }
+                          delay(50L)
                       }
-                      delay(50L)
+                  }
+
+                  private fun parseIncoming(rx: ByteArray, rxBuffer: StringBuilder): EcuTelemetry? {
+                      rxBuffer.append(String(rx, Charsets.US_ASCII))
+                      if (rxBuffer.length > 4096) {
+                          rxBuffer.delete(0, rxBuffer.length - 1024)
+                      }
+                      val text = rxBuffer.toString()
+                      val lastBreak = maxOf(text.lastIndexOf('\n'), text.lastIndexOf('\r'))
+                      if (lastBreak < 0) return null
+
+                      val completePart = text.substring(0, lastBreak)
+                      val remainder = text.substring(lastBreak + 1)
+                      rxBuffer.clear()
+                      rxBuffer.append(remainder)
+
+                      var latest: EcuTelemetry? = null
+                      val prev = _telemetry.value
+
+                      for (rawLine in completePart.split('\r', '\n')) {
+                          val line = rawLine.trim()
+                          val idx = line.indexOf("a603;", ignoreCase = true)
+                          if (idx < 0) continue
+                          val clean = line.substring(idx)
+                          val p = clean.split(';')
+                          if (p.size < 7) continue
+
+                          val tps = p[1].trim().toFloatOrNull() ?: continue
+                          val bat = p[2].trim().toFloatOrNull() ?: continue
+                          val rpm = p[4].trim().toIntOrNull() ?: continue
+                          val eotRaw = p[5].trim().toFloatOrNull() ?: 0f
+                          val ect = eotRaw / 10f
+
+                          val isLong1609 = p.size >= 11 && !p[6].trim().contains(".") && p[7].trim().contains(".")
+                          val afr = if (isLong1609) {
+                              p[7].trim().toFloatOrNull() ?: prev.afr
+                          } else {
+                              p[6].trim().toFloatOrNull() ?: prev.afr
+                          }
+                          val injMs = if (isLong1609) {
+                              p[8].trim().toFloatOrNull() ?: prev.injMs
+                          } else {
+                              prev.injMs
+                          }
+                          val ignDeg = if (isLong1609) {
+                              (p[10].trim().toFloatOrNull() ?: (prev.ignDeg * 10f)) / 10f
+                          } else {
+                              prev.ignDeg
+                          }
+
+                          latest = EcuTelemetry(
+                              rpm = rpm,
+                              tpsPercent = tps,
+                              afr = afr,
+                              ectCelsius = ect,
+                              batteryVolt = bat,
+                              ignDeg = ignDeg,
+                              injMs = injMs,
+                              rawHex = clean,
+                              timestampMs = System.currentTimeMillis()
+                          )
+                      }
+                      return latest
+                  }
+
+                  companion object {
+                      private const val DEFAULT_MAC = "26:03:02:01:A6:2A"
+                      private val CMD_LIVE_1609 = "1609\r\n".toByteArray(Charsets.US_ASCII)
+                      private val CMD_LIVE_160A = "160A\r\n".toByteArray(Charsets.US_ASCII)
+                      private val CMD_STOP_160B = "160B\r\n".toByteArray(Charsets.US_ASCII)
+                      private val EMPTY_TX = ByteArray(0)
                   }
               }
-
-              private fun parseIncoming(rx: ByteArray): EcuTelemetry? {
-                  rxBuffer.append(String(rx, Charsets.US_ASCII))
-                  if (rxBuffer.length > 4096) {
-                      rxBuffer.delete(0, rxBuffer.length - 1024)
-                  }
-                  val text = rxBuffer.toString()
-                  val lastBreak = maxOf(text.lastIndexOf('\n'), text.lastIndexOf('\r'))
-                  if (lastBreak < 0) return null
-
-                  val completePart = text.substring(0, lastBreak)
-                  val remainder = text.substring(lastBreak + 1)
-                  rxBuffer.clear()
-                  rxBuffer.append(remainder)
-
-                  var latest: EcuTelemetry? = null
-                  val prev = _telemetry.value
-
-                  for (rawLine in completePart.split('\r', '\n')) {
-                      val line = rawLine.trim()
-                      val idx = line.indexOf("a603;", ignoreCase = true)
-                      if (idx < 0) continue
-                      val clean = line.substring(idx)
-                      val p = clean.split(';')
-                      if (p.size < 7) continue
-
-                      val tps = p[1].trim().toFloatOrNull() ?: continue
-                      val bat = p[2].trim().toFloatOrNull() ?: continue
-                      val rpm = p[4].trim().toIntOrNull() ?: continue
-                      val eotRaw = p[5].trim().toFloatOrNull() ?: 0f
-                      val ect = eotRaw / 10f
-
-                      val isLong1609 = p.size >= 11 && !p[6].trim().contains(".") && p[7].trim().contains(".")
-                      val afr = if (isLong1609) {
-                          p[7].trim().toFloatOrNull() ?: prev.afr
-                      } else {
-                          p[6].trim().toFloatOrNull() ?: prev.afr
-                      }
-                      val injMs = if (isLong1609) {
-                          p[8].trim().toFloatOrNull() ?: prev.injMs
-                      } else {
-                          prev.injMs
-                      }
-                      val ignDeg = if (isLong1609) {
-                          (p[10].trim().toFloatOrNull() ?: (prev.ignDeg * 10f)) / 10f
-                      } else {
-                          prev.ignDeg
-                      }
-
-                      latest = EcuTelemetry(
-                          rpm = rpm,
-                          tpsPercent = tps,
-                          afr = afr,
-                          ectCelsius = ect,
-                          batteryVolt = bat,
-                          ignDeg = ignDeg,
-                          injMs = injMs,
-                          rawHex = clean
-                      )
-                  }
-                  return latest
-              }
-
-              companion object {
-                  private const val DEFAULT_MAC = "26:03:02:01:A6:2A"
-                  private val CMD_LIVE_1609 = "1609\r\n".toByteArray(Charsets.US_ASCII)
-                  private val CMD_LIVE_160A = "160A\r\n".toByteArray(Charsets.US_ASCII)
-                  private val CMD_STOP_160B = "160B\r\n".toByteArray(Charsets.US_ASCII)
-                  private val EMPTY_TX = ByteArray(0)
-              }
-          }
-          '''
+          ''').strip() + "\n"
 
           if sess_files:
-              lines = new_session_kt.splitlines()
-              cleaned = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in lines)
-              open(sess_files[0], "w", encoding="utf-8").write(cleaned.strip() + "\n")
-              print("Berhasil menulis ulang JukenReadOnlySession.kt dengan protokol Juken 1609/160A/160B")
+              open(sess_files[0], "w", encoding="utf-8").write(new_session_kt)
+              print("Berhasil menulis ulang JukenReadOnlySession.kt (fix t.isConnected)")
 
           if ui_files:
               uf = ui_files[0]
