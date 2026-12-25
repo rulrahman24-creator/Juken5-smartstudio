@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Unzip & Build Debug APK
+      - name: Unzip, Pasang Ikon & Build Debug APK
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
           if [ -z "$ZIP_FILE" ]; then
@@ -33,8 +33,48 @@ jobs:
           mkdir -p workdir
           unzip -o "$ZIP_FILE" -d workdir
           PROJ_DIR=$(dirname "$(find workdir -name "settings.gradle.kts" | head -n 1)")
+          python3 -c "import PIL" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
+          python3 - "$PROJ_DIR" << 'EOF'
+          import os, glob, re, sys
+          from PIL import Image
+
+          proj = sys.argv[1]
+          icons = sorted(
+              [f for f in os.listdir(".") if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))],
+              key=lambda x: (not x.lower().startswith("app_icon"), x),
+          )
+          manifest = os.path.join(proj, "app/src/main/AndroidManifest.xml")
+          s = open(manifest).read()
+
+          if icons:
+              res_dir = os.path.join(proj, "app/src/main/res")
+              for old in glob.glob(os.path.join(res_dir, "mipmap*", "ic_launcher*")):
+                  os.remove(old)
+              img = Image.open(icons[0]).convert("RGBA")
+              side = min(img.size)
+              left, top = (img.width - side) // 2, (img.height - side) // 2
+              img = img.crop((left, top, left + side, top + side))
+              resample = getattr(Image, "Resampling", Image).LANCZOS
+              for d, px in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
+                  out_dir = os.path.join(res_dir, f"mipmap-{d}")
+                  os.makedirs(out_dir, exist_ok=True)
+                  resized = img.resize((px, px), resample)
+                  resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+                  resized.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+              def fix_app(m):
+                  t = m.group(0)
+                  t = re.sub(r'android:icon="[^"]*"', 'android:icon="@mipmap/ic_launcher"', t) if 'android:icon=' in t else t.replace('<application', '<application android:icon="@mipmap/ic_launcher"', 1)
+                  t = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@mipmap/ic_launcher_round"', t) if 'android:roundIcon=' in t else t.replace('<application', '<application android:roundIcon="@mipmap/ic_launcher_round"', 1)
+                  return t
+              s = re.sub(r'<application\b[^>]*>', fix_app, s, count=1)
+
+          s = re.sub(r'android:authorities="[^"]*fileprovider"', 'android:authorities="com.jukensmart.studio.fileprovider"', s)
+          if "<queries>" not in s:
+              q = '<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n</manifest>'
+              s = s.replace("</manifest>", q, 1)
+          open(manifest, "w").write(s)
+          EOF
           cd "$PROJ_DIR"
-          sed -i 's/android:authorities=".*fileprovider"/android:authorities="com.jukensmart.studio.fileprovider"/' app/src/main/AndroidManifest.xml
           gradle assembleDebug --no-daemon
           mkdir -p "$GITHUB_WORKSPACE/out_apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out_apk/app-debug.apk"
